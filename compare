@@ -1,0 +1,3 @@
+#!/bin/zsh
+# Usage: ./compare D2901
+cd "${0:A:h}" && exec .venv/bin/python -m ae_compare "$@"

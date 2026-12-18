@@ -1,0 +1,93 @@
+# How checklist answers are read and compared.
+answers:       # written answer (lower case) -> [present?, condition]
+  working: [yes, good]
+  working properly: [yes, good]
+  good: [yes, good]
+  good condition: [yes, good]
+  good condition/no stains: [yes, good]
+  no stains/good condition: [yes, good]
+  present/good condition: [yes, good]
+  present/good condtion: [yes, good]
+  present: [yes, unknown]
+  available: [yes, unknown]
+  collected/handed over: [yes, unknown]
+  needs repair: [yes, bad]
+  present/needs repair: [yes, bad]
+  need replacement: [yes, bad]
+  needs replacement: [yes, bad]
+  broken: [yes, bad]
+  broken/making noise: [yes, bad]
+  not working: [yes, bad]
+  not present: [no, unknown]
+  not available: [no, unknown]
+  no lock: [no, unknown]
+  required: [na, bad]
+  not required: [na, good]
+  unpaid: [na, bad]
+  paid: [na, good]
+  no leakage: [na, good]
+  not leaking: [na, good]
+  leaking: [na, bad]
+  leakage: [na, bad]
+  present/needs replacement: [yes, bad]
+  unpaid/due: [na, bad]
+  coating has worn away: [yes, bad]
+  not applicable: [na, unknown]
+
+# A typed answer that is not in the list above, and has no colour from Mitti, is a problem
+# if it contains one of these (regular expression, lower case).
+problem_words: '\b(not working|repair|replace|broken|damage|leak|unpaid|due|worn|crack|missing|torn)'
+# Lines that hold a count. Fewer at the later inspection is a problem ("2 keys" -> "1").
+count_items: 'quantity|number of keys|no\. of keys'
+
+problem_if_present: [seepage]          # "Present" is bad news for these, "Not Present" is good
+yes_no_problem: [missing, grouting]    # "No" is good news for these, "Yes" is bad
+
+# Parts of the building. They cannot appear or vanish in a few days, so a change here
+# is an inspector error, not a missing item.
+fixed_features:
+  - AC Outlet Hole
+  - Is Wooden Flooring present
+  - Wooden Flooring
+  - Bath Tub
+  - Bath Area Glass Partition
+  - Hole in the Wall for chimney exhaust pipe
+  - Gas pipe hole in Granite for stove
+  - Kitchen Door
+  - Wash Basin Frame
+  - Corner Shelf/Utility storage
+  - Is Intercom Line Available?
+  - Piped Gas meter
+
+skip: [Name and Signature of Inspector, Name and Signature of Resident, Add media]
+text_items: [comments and observations, "others (mention details)"]
+same_item:                             # different wording, same line
+  What is the paint type/quality?: What is the paint quality?
+  Sliding Glass Door: Sliding Glass Door/Window
+  Sliding Glass Door Wheel: Sliding Glass Door/Window Wheel
+  Sliding Glass Door Lock: Sliding Glass Door/Window Lock
+  Sliding Mesh Door: Sliding Mesh Door/Window
+  Sliding Mesh Door Wheel: Sliding Mesh Door/Window Wheel
+  Sliding Mesh Door Lock: Sliding Mesh Door/Window Lock
+  Seepage on Walls or Ceiling: Seepage on Walls
+  Collect copy of Electric Bill (Account ID): BESCOM Electricity Bill (Account ID)
+
+# A note that mentions one of these words is checked against that checklist line.
+note_words:
+  mesh: [Sliding Mesh Door/Window]
+  hinch: [Wardrobe]
+  hinge: [Wardrobe]
+  wardrobe holder: [Wardrobe]
+  grouting: ["Granite Platfrom/Sink Edges Grouting Required?", Floor Grouting Required]
+  granite crack: [Wash Basin Granite, Sink]
+  tap filter: [Sink Tap, Sink tap]
+  ceiling light: [Ceiling Fancy light, Ceiling light, Domelight]
+  fan coil: [Fan 1, Fan]
+  commode: [Commode]
+  shower: [Shower]
+  health faucet: [Health Faucet]
+  door lock: [Main door Lock, "Locks: Door"]
+  handle: [Main door Lock]
+  door stopper: [Main Door Stopper, Door Stopper]
+  rack channel: [Shoe Rack]
+  seepage: [Seepage on Walls]

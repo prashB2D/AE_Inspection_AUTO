@@ -1,0 +1,9 @@
+# secrets and private property data never go to git
+.env
+.venv/
+inputs/
+reference/
+work/
+output/
+__pycache__/
+.DS_Store

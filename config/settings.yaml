@@ -1,0 +1,49 @@
+# All tuning lives here, so nothing in the code needs changing to adjust it.
+
+room_types:            # words in the heading -> kind of room. Anything else is "unknown"
+  bedroom: [bedroom, kids room, master, guest room]        # and may match any kind.
+  bathroom: [bathroom, toilet, washroom, powder]
+  hall: [hall, living, dining, foyer]
+  kitchen: [kitchen]
+  utility: [utility]
+  balcony: [balcony, terrace, sit-out]
+not_rooms: [miscellaneous, completion]    # headings that are not a physical place
+
+weights:               # how much each kind of evidence counts. Room numbers count zero.
+  geometry: 0.45       # same physical details found in two photos (SIFT, DISK + LightGlue)
+  appearance: 0.35     # photos look alike overall (DINOv2)
+  checklist: 0.20      # permanent facts in the checklist (see identity_items)
+
+identity_items:        # checklist lines that describe the room itself, not its condition
+  Attached to room or not?: 3
+  Is Wooden Flooring present: 3
+  Wooden Flooring: 3
+  Bath Tub: 1
+  Study Table: 1
+  Seepage on Walls: 0
+  Television: 0.5
+
+matching:
+  deep_per_room_pair: 40   # photo pairs per room pair given to the learned matcher
+  sift_candidates: 14      # for each photo, how many look-alikes get the detailed check
+  min_inliers: 18          # matching details needed before two photos count as "same place"
+  min_inliers_deep: 30     # the same for the learned matcher, which finds more of them
+  strong_pairs_full: 5     # this many verified photo pairs gives full geometry score
+  auto_score: 0.70         # accept without review: score, evidence and lead all needed
+  auto_coverage: 0.60
+  auto_lead: 0.20
+  review_score: 0.35       # below this the room is left unmatched
+
+refile:                    # moving photos that sit under the wrong heading
+  min_similarity: 0.55     # how much a photo must look like its nearest photos elsewhere
+  min_lead: 0.15           # and how much more than it looks like its own heading
+  keep_at_least: 2         # a room keeps at least this many of its own photos, or nothing moves
+  unfiled_min_similarity: 0.50
+  unfiled_min_lead: 0.03
+  neighbour_bonus: 0.05    # per nearby photo number that belongs to the same room
+
+claude:
+  model: claude-opus-5-5
+  effort: medium
+  max_photos_per_room: 12
+  image_side: 1000
