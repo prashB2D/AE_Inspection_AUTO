@@ -189,6 +189,21 @@ def _meta(doc):
     }
 
 
+def side_of(text):
+    """'Final Move-out Inspection' or 'move_out_2026.pdf' -> move-out. None when the text does not say."""
+    t = re.sub(r"[^a-z]", "", (text or "").lower())
+    return "move-out" if "moveout" in t else "move-in" if "movein" in t else None
+
+
+def different_property(a: dict, b: dict) -> str:
+    """Why two reports (their meta) cannot be compared, or "" when they are of the same flat."""
+    if a["unit"] and b["unit"] and a["unit"] != b["unit"]:
+        return f"these are different flats ({a['unit']} and {b['unit']})."
+    if a["site"] != b["site"]:
+        return f"these are different sites ({a['site'] or 'not written'} and {b['site'] or 'not written'})."
+    return ""
+
+
 def parse_report(path) -> Report:
     path = Path(path)
     doc = pymupdf.open(path)

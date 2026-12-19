@@ -20,12 +20,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-import pymupdf
 from dotenv import load_dotenv
 
-from . import finder, sources
+from . import finder, sources, uploads
 from .mitti import SESSION, MittiError, NotLoggedIn
-from .parse import _meta
+from .parse import side_of
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = Path(__file__).with_name("static") / "index.html"
@@ -122,7 +121,7 @@ def folder_for(flat, site):
     base = ROOT / "inputs" / flat
     for p in base.glob("*.pdf") if base.is_dir() else []:
         try:
-            other = _meta(pymupdf.open(p))["site"]
+            other = sources.read_meta(p)["site"]
         except Exception:
             continue
         if other and finder.compact(other) != finder.compact(site):
@@ -130,17 +129,24 @@ def folder_for(flat, site):
     return flat
 
 
-def do_compare(say, in_id, out_id, flat, site):
+def find_pair(say, in_id, out_id):
+    """The two PDFs picked in the search results, downloaded from Mitti when needed."""
+    recs = {r["id"]: r for r in sources.all_records()}
+    files = {}
+    for side, rid in (("move-in", in_id), ("move-out", out_id)):
+        if rid not in recs:
+            raise StopRun(f"The {side} inspection is no longer in the list. Search again.")
+        say(f"Getting the {side} report" + (" from Mitti" if not recs[rid].get("path") else ""))
+        files[side] = sources.get_pdf(recs[rid], say)
+    return files
+
+
+def do_compare(say, get_files, flat, site):
+    """get_files(say) -> {"move-in": path, "move-out": path}"""
     if not RUNNING.acquire(blocking=False):
         raise StopRun("Another comparison is running. Wait for it to finish.")
     try:
-        recs = {r["id"]: r for r in sources.all_records()}
-        files = {}
-        for side, rid in (("move-in", in_id), ("move-out", out_id)):
-            if rid not in recs:
-                raise StopRun(f"The {side} inspection is no longer in the list. Search again.")
-            say(f"Getting the {side} report" + (" from Mitti" if not recs[rid].get("path") else ""))
-            files[side] = sources.get_pdf(recs[rid], say)
+        files = get_files(say)
         name = folder_for(flat, site)
         folder = ROOT / "inputs" / name
         folder.mkdir(parents=True, exist_ok=True)
@@ -148,7 +154,7 @@ def do_compare(say, in_id, out_id, flat, site):
         stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
         for p in folder.glob("*.pdf"):          # the tool needs exactly these two PDFs in the folder
             h = sha(p)
-            if h in want:
+            if h in want and side_of(p.name) in (None, want[h][0]):     # its name must not say the other side
                 want.pop(h)
             else:
                 dest = folder / "replaced" / stamp
@@ -156,8 +162,7 @@ def do_compare(say, in_id, out_id, flat, site):
                 shutil.move(str(p), dest / p.name)
                 say(f"Moved an older PDF aside: inputs/{name}/replaced/{stamp}/{p.name}")
         for side, p in want.values():
-            m = _meta(pymupdf.open(p))
-            day = (m["conducted"] or "")[:10] or "undated"
+            day = (sources.read_meta(p)["conducted"] or "")[:10] or "undated"
             shutil.copy2(p, folder / f"{side.replace('-', '_')}_{day}.pdf")
         say(f"Reports are in inputs/{name}/")
         cmd = [sys.executable, "-u", "-m", "ae_compare", name]
@@ -251,6 +256,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("X-AE") != "1":
             return self.send(403, {"error": "forbidden"})
         u = urlparse(self.path)
+        if u.path == "/api/upload":
+            return self.upload()
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         if u.path == "/api/sync":
             return self.send(200, list_job("sync", do_sync, bool(body.get("full"))))
@@ -259,8 +266,17 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/compare":
             if RUNNING.locked():
                 return self.send(409, {"error": "Another comparison is running. Wait for it to finish."})
-            return self.send(200, job("compare", do_compare, body["move_in"], body["move_out"],
+            return self.send(200, job("compare", do_compare,
+                                      lambda say: find_pair(say, body["move_in"], body["move_out"]),
                                       body.get("flat") or "flat", body.get("site") or ""))
+        if u.path == "/api/compare-uploads":
+            if RUNNING.locked():
+                return self.send(409, {"error": "Another comparison is running. Wait for it to finish."})
+            try:
+                files, flat, site = uploads.pair(body.get("move_in"), body.get("move_out"))
+            except uploads.BadUpload as e:
+                return self.send(400, {"error": str(e)})
+            return self.send(200, job("compare", do_compare, lambda say: files, flat, site))
         if u.path == "/api/open":
             f = (ROOT / body.get("file", "")).resolve()
             if f.parent == (ROOT / "output").resolve() and f.suffix == ".xlsx" and f.exists():
@@ -270,10 +286,21 @@ class Handler(BaseHTTPRequestHandler):
         self.send(404, {"error": "not found"})
 
 
+    def upload(self):
+        """The body is the PDF itself."""
+        try:
+            return self.send(200, uploads.save(self.rfile, int(self.headers.get("Content-Length") or 0)))
+        except uploads.BadUpload as e:
+            return self.send(400, {"error": str(e)})
+        except Exception as e:
+            return self.send(500, {"error": f"Could not save the file: {e}"})
+
+
 def main():
     load_dotenv(ROOT / ".env")
     port = int(os.environ.get("APP_PORT", "8765"))
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    uploads.clear()
     url = f"http://127.0.0.1:{port}"
     print(f"Open {url}   (Ctrl+C here to stop)", flush=True)
     if (ROOT / "work" / "mitti-browser").exists():

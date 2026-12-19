@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from .parse import _meta
 
 ROOT = Path(__file__).resolve().parent.parent
 INDEX = ROOT / "work" / "index"
+PDF_LOCK = threading.RLock()     # PyMuPDF must not be used by two threads at once
 
 
 class ApiError(Exception):
@@ -69,7 +71,17 @@ def local_folders():
     return [Path(p).expanduser() for p in (extra or ["~/Downloads"])] + [ROOT / "inputs"]
 
 
+def read_meta(path):
+    with PDF_LOCK, pymupdf.open(path) as doc:
+        return _meta(doc)
+
+
 def scan_local():
+    with PDF_LOCK:
+        return _scan_local()
+
+
+def _scan_local():
     """Inspection PDFs on this Mac. Only the first page is read; results are kept until the file changes."""
     f = INDEX / "local.json"
     old = json.loads(f.read_text()) if f.exists() else {}

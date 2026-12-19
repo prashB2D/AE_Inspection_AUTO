@@ -20,7 +20,7 @@ from . import compare as C
 from . import excel, matching, vision
 from .features import DeepMatcher, Shot, Sift, embed
 from .media import fetch_videos, sharpest_frames
-from .parse import export_photos, parse_report
+from .parse import different_property, export_photos, parse_report, side_of
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -30,7 +30,8 @@ def say(*a):
 
 
 def find_reports(flat):
-    """The folder holds one move-in and one move-out PDF, under any file names. The report itself says which is which."""
+    """The folder holds one move-in and one move-out PDF, under any file names. The report itself says which is which;
+    the file name is used only when the report does not say."""
     folder = ROOT / "inputs" / flat
     if not folder.is_dir():
         have = ", ".join(sorted(p.name for p in (ROOT / "inputs").iterdir() if p.is_dir())) or "none yet"
@@ -38,8 +39,7 @@ def find_reports(flat):
     found = {"move-in": [], "move-out": []}
     for f in sorted(p for p in folder.iterdir() if p.suffix.lower() == ".pdf" and not p.name.startswith(".")):
         r = parse_report(f)
-        kind = re.sub(r"[^a-z]", "", r.meta["inspection_type"].lower() or f.name.lower())
-        side = "move-out" if "moveout" in kind else "move-in" if "movein" in kind else None
+        side = side_of(r.meta["inspection_type"]) or side_of(f.name)
         if side is None:
             sys.exit(f"Stopped: {f.name} does not say whether it is a move-in or a move-out report.")
         say(f"     {side:8} = {f.name}  ({r.meta['conducted_raw']})")
@@ -146,10 +146,8 @@ def main(argv=None):
 
     say("1/6 Reading both PDFs")
     a, b = find_reports(flat)
-    if a.meta["unit"] and b.meta["unit"] and a.meta["unit"] != b.meta["unit"]:
-        sys.exit(f"Stopped: these are different flats ({a.meta['unit']} and {b.meta['unit']}).")
-    if a.meta["site"] != b.meta["site"]:
-        sys.exit(f"Stopped: these are different sites ({a.meta['site']} and {b.meta['site']}).")
+    if why := different_property(a.meta, b.meta):
+        sys.exit(f"Stopped: {why}")
     order, days = C.timeline(a, b, o.order)
 
     say("2/6 Photos and videos")
@@ -256,6 +254,7 @@ def main(argv=None):
     if clash:
         look.append([f"{clash} notes disagree with the checklist", "The inspector typed a problem but ticked the item as fine. See Notes."])
     out = ROOT / "output" / f"{name}_comparison.xlsx"
+    out.parent.mkdir(exist_ok=True)              # not in git, so missing in a fresh copy
     if out.exists():                            # it may hold your "Your check" marks
         kept = out.parent / "old" / f"{name}_{datetime.fromtimestamp(out.stat().st_mtime):%Y-%m-%d_%H%M%S}.xlsx"
         kept.parent.mkdir(parents=True, exist_ok=True)
