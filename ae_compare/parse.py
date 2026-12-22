@@ -195,6 +195,16 @@ def side_of(text):
     return "move-out" if "moveout" in t else "move-in" if "movein" in t else None
 
 
+def report_label(meta: dict, name: str = "") -> str:
+    """'Final Move-out Inspection' -> 'Final move-out'. Falls back to the visit word in the name, then ''."""
+    from .finder import classify
+    t = re.sub(r"\s*inspection\s*$", "", (meta.get("inspection_type") or "").strip(), flags=re.I)
+    if t:
+        return t[0].upper() + t[1:].lower()
+    c = classify({"name": name or meta.get("title", "")})
+    return "" if c["label"] == "Type not written" else c["label"]
+
+
 def different_property(a: dict, b: dict) -> str:
     """Why two reports (their meta) cannot be compared, or "" when they are of the same flat."""
     if a["unit"] and b["unit"] and a["unit"] != b["unit"]:

@@ -234,7 +234,7 @@ class Match:
     why: str
 
 
-def assign(rooms_in, rooms_out, scores, kinds, cfg) -> list[Match]:
+def assign(rooms_in, rooms_out, scores, kinds, cfg, labels=("move-in", "move-out")) -> list[Match]:
     """Best overall one-to-one pairing. A room may stay unmatched."""
     m, A, B = cfg["matching"], [r.label for r in rooms_in], [r.label for r in rooms_out]
     n = len(A) + len(B)
@@ -257,8 +257,8 @@ def assign(rooms_in, rooms_out, scores, kinds, cfg) -> list[Match]:
         a, ka = A[x], kinds["in", A[x]]
         s = scores.get((a, B[y])) if y < len(B) else None
         if s is None:
-            why = (f"The move-out report has no {ka} section" if not count("out", ka)
-                   else "No move-out room has enough matching evidence")
+            why = (f"The {labels[1]} report has no {ka} section" if not count("out", ka)
+                   else f"No {labels[1]} room has enough matching evidence")
             result.append(Match(a, None, NONE, None, None, why))
             continue
         b = B[y]
@@ -288,5 +288,5 @@ def assign(rooms_in, rooms_out, scores, kinds, cfg) -> list[Match]:
                 result[k] = Match(x.move_in, same[0], REVIEW, None, None,
                                   "Not enough photo evidence; paired only because the name is the same. Check by hand")
     for b in left_out:
-        result.append(Match(None, b, NONE, None, None, "No move-in room has enough matching evidence"))
+        result.append(Match(None, b, NONE, None, None, f"No {labels[0]} room has enough matching evidence"))
     return result

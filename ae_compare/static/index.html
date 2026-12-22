@@ -119,8 +119,8 @@
   <div class="status" id="status">Loading…</div>
 </header>
 <section class="hero"><div class="hero-in">
-  <h2>Move-in <em>vs</em> move-out, in one click</h2>
-  <p class="lead">Search a flat or upload its two reports, and compare them room by room.</p>
+  <h2>Any two inspections, <em>compared</em> in one click</h2>
+  <p class="lead">Compare any two inspections of a flat: move-in, half-yearly, renewal or move-out. Search the flat or upload the PDFs.</p>
   <div class="tabs" role="tablist">
     <button type="button" role="tab" id="tab-search" aria-controls="pane-search" aria-selected="true">Search a flat</button>
     <button type="button" role="tab" id="tab-upload" aria-controls="pane-upload" aria-selected="false">Upload PDFs</button>
@@ -134,11 +134,11 @@
   </div>
   <div id="pane-upload" role="tabpanel" aria-labelledby="tab-upload" hidden>
     <div class="slots">
-      <label class="slot" id="slot-in"><span class="pill in">Move-in report</span><input type="file" accept=".pdf,application/pdf" multiple><div class="body"></div></label>
-      <label class="slot" id="slot-out"><span class="pill out">Move-out report</span><input type="file" accept=".pdf,application/pdf" multiple><div class="body"></div></label>
+      <label class="slot" id="slot-in"><span class="pill in">First report</span><input type="file" accept=".pdf,application/pdf" multiple><div class="body"></div></label>
+      <label class="slot" id="slot-out"><span class="pill out">Second report</span><input type="file" accept=".pdf,application/pdf" multiple><div class="body"></div></label>
     </div>
     <div class="actions"><button type="button" class="primary big" id="upgo" disabled>Compare</button><span class="sub" id="upsay" aria-live="polite"></span></div>
-    <p class="hint">Use the inspection PDFs exported from Mitti. You can drop both files at once. They stay on this Mac.</p>
+    <p class="hint">Any two inspection PDFs of the same flat, exported from Mitti. They are put in date order by themselves. You can drop both files at once. They stay on this Mac.</p>
   </div>
 </div></section>
 <main>
@@ -207,9 +207,9 @@ function groupCard(g, gi) {
   const why = g.why.length ? `<ul class="why">${g.why.map(w => `<li>${esc(w)}</li>`).join("")}</ul>` : "";
   return `<div class="card" id="g${gi}">
     <h2>${esc(g.flat)} <span class="sub" style="font-size:15px;font-weight:400">· ${esc(g.site || "site not written")}</span></h2>
-    <div class="sub">${g.rows.length} inspection${g.rows.length === 1 ? "" : "s"}. Picked: the latest move-out, and the latest move-in before it. Change the picks if needed.</div>
+    <div class="sub">${g.rows.length} inspection${g.rows.length === 1 ? "" : "s"}. Picked: the latest move-out, and the latest move-in before it. You can pick any two instead, such as a half-yearly with the final move-out.</div>
     ${why}
-    <table><thead><tr><th>Date</th><th>Inspection</th><th>Type</th><th class="c">Move-in</th><th class="c">Move-out</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+    <table><thead><tr><th>Date</th><th>Inspection</th><th>Type</th><th class="c">First</th><th class="c">Second</th><th></th></tr></thead><tbody>${rows}</tbody></table>
     <div class="actions"><button class="primary big" id="go${gi}">Compare</button><span class="sub" id="say${gi}"></span></div>
   </div>`;
 }
@@ -227,14 +227,15 @@ function wire(gi) {
       tr.classList.toggle("chosen-in", x === a); tr.classList.toggle("chosen-out", x === b);
     });
     go.disabled = !(a && b) || a === b;
-    say.textContent = !(a && b) ? "Choose one move-in and one move-out." : a === b ? "Choose two different inspections."
-      : `Move-in ${a.date_text} with move-out ${b.date_text}` + (a.date && b.date && a.date > b.date ? ". Note: this move-in is after the move-out, so it compares two tenants." : ".");
+    const [e, l] = a && b && a.date && b.date && a.date > b.date ? [b, a] : [a, b];
+    say.textContent = !(a && b) ? "Choose two inspections to compare." : a === b ? "Choose two different inspections."
+      : `${e.label} ${e.date_text} compared with ${l.label} ${l.date_text}, in date order.`;
   };
   card.addEventListener("change", update); update();
   $("#go" + gi).onclick = () => {
     const [a, b] = pick();
     runJob(post("/api/compare", {move_in: a.id, move_out: b.id, flat: g.flat, site: g.site}),
-           `Comparing ${g.flat}: move-in ${a.date_text} with move-out ${b.date_text}`);
+           `Comparing ${g.flat}: ${a.label} ${a.date_text} and ${b.label} ${b.date_text}`);
   };
 }
 
@@ -265,8 +266,9 @@ function drawUploads() {
   }
   const {in: a, out: b} = up, ready = !!(a && a.id && b && b.id);
   $("#upgo").disabled = !ready;
-  $("#upsay").textContent = [upNote, ready ? `Move-in ${a.date_text} with move-out ${b.date_text}.` : "Add one move-in and one move-out PDF.",
-    ready && a.date > b.date ? "Note: this move-in is after the move-out, so it compares two tenants." : ""].filter(Boolean).join(" ");
+  const [e, l] = ready && a.date > b.date ? [b, a] : [a, b];
+  $("#upsay").textContent = [upNote, ready ? `${e.type || "Report"} ${e.date_text} compared with ${l.type || "report"} ${l.date_text}.`
+    : "Add two inspection PDFs of the same flat."].filter(Boolean).join(" ");
 }
 
 async function sendPdf(file) {
@@ -277,7 +279,7 @@ async function sendPdf(file) {
   } catch { return {name: file.name, error: "The upload did not go through. Is the app still running?"}; }
 }
 
-// One file goes to the slot it was given to, two fill both. A report that says it is the other kind changes places.
+// One file goes to the slot it was given to, two fill both.
 function addFiles(slot, files) {
   files = [...files];
   if (!files.length) return;
@@ -288,12 +290,6 @@ function addFiles(slot, files) {
     for (const [s, f] of jobs) up[s] = {name: f.name, busy: true};
     drawUploads();
     for (const [s, f] of jobs) { up[s] = await sendPdf(f); drawUploads(); }
-    const says = s => up[s] && up[s].side;
-    if ((says("in") === "move-out" && says("out") !== "move-out") || (says("out") === "move-in" && says("in") !== "move-in")) {
-      [up.in, up.out] = [up.out, up.in];
-      if (files.length === 1) upNote = "Placed by the type written in the report.";
-    }
-    drawUploads();
   });
 }
 
@@ -310,7 +306,7 @@ $("#upgo").onclick = () => {
   const {in: a, out: b} = up;
   if (!(a && a.id && b && b.id)) return;
   runJob(post("/api/compare-uploads", {move_in: a.id, move_out: b.id}),
-         `Comparing uploaded reports: move-in ${a.date_text} with move-out ${b.date_text}`, () => { drawUploads(); loadStatus(); });
+         `Comparing uploaded reports of ${a.date_text} and ${b.date_text}`, () => { drawUploads(); loadStatus(); });
 };
 drawUploads();
 
@@ -344,31 +340,32 @@ async function runJob(start, title, after) {
 
 const STATUS = {"Accepted": "good", "Only one of its kind": "warn", "Please check": "warn", "No match": "bad"};
 function resultHtml(r) {
+  const [L1, L2] = r.labels || ["Move-in", "Move-out"];
   const rooms = r.matches.map(m => `<tr><td>${esc(m.in || "—")}</td><td>${esc(m.out || "—")}</td>
       <td><span class="pill ${STATUS[m.status] || ""}">${esc(m.status)}</span></td><td class="sub">${m.score != null ? m.score.toFixed(2) : ""}</td></tr>`).join("");
   const chips = Object.entries(r.items).map(([k, v]) => `<div class="chip"><b>${v}</b>${esc(k)}</div>`).join("");
   const probs = r.problems.map(p => `<tr><td>${esc(p.room)}</td><td>${esc(p.item)}</td>
-      <td><span class="pill ${p.result === "New problem" ? "bad" : "warn"}">${esc(p.result)}</span></td>
+      <td><span class="pill ${p.result === "New problem" ? "bad" : "warn"}">${esc(p.action || p.result)}</span></td>
       <td>${esc(p.move_in)}</td><td>${esc(p.move_out)}</td><td class="sub">${esc(p.notes)}</td></tr>`).join("");
   const look = (r.look_first || []).map(([a, b]) => `<li><b>${esc(a)}</b> ${esc(b)}</li>`).join("");
   return `
     <div class="card result" style="box-shadow:none;margin-top:16px">
     <span class="ready">Report ready</span>
     <div class="headline">${esc(r.site)} ${esc(r.unit)}</div>
-    <div class="sub">Move-in ${esc(r.dates.in)} → move-out ${esc(r.dates.out)} ${r.days != null ? "· " + r.days + " days" : ""}</div>
+    <div class="sub">${esc(L1)} ${esc(r.dates.in)} → ${esc(L2)} ${esc(r.dates.out)} ${r.days != null ? "· " + r.days + " days" : ""}</div>
     <div class="actions">
       <button class="primary" id="openx">Open in Excel</button>
       <a class="btn-link" href="/download?file=${encodeURIComponent(r.excel)}">↓ Excel</a>
-      ${r.pdfs ? `<a class="btn-link" href="/download?file=${encodeURIComponent(r.pdfs.move_in)}">↓ Move-in PDF</a>
-      <a class="btn-link" href="/download?file=${encodeURIComponent(r.pdfs.move_out)}">↓ Move-out PDF</a>` : ""}
+      ${r.pdfs ? `<a class="btn-link" href="/download?file=${encodeURIComponent(r.pdfs.move_in)}">↓ ${esc(L1)} PDF</a>
+      <a class="btn-link" href="/download?file=${encodeURIComponent(r.pdfs.move_out)}">↓ ${esc(L2)} PDF</a>` : ""}
     </div>
-    <div class="sub" style="margin-top:8px">${esc(r.excel)} · mark the yellow "Your check" columns there</div></div>
+    <div class="sub" style="margin-top:8px">${esc(r.excel)} · the first sheet lists the new problems by what has to be done</div></div>
     ${look ? `<h3>Look at these first</h3><ul>${look}</ul>` : ""}
     <h3>Rooms</h3>
-    <table><thead><tr><th>Move-in room</th><th>Move-out room</th><th>Result</th><th>Score</th></tr></thead><tbody>${rooms}</tbody></table>
+    <table><thead><tr><th>${esc(L1)} room</th><th>${esc(L2)} room</th><th>Result</th><th>Score</th></tr></thead><tbody>${rooms}</tbody></table>
     <h3>Checklist</h3><div class="chips">${chips}</div>
     ${probs ? `<h3>Problems to check (${r.problems.length})</h3>
-      <table><thead><tr><th>Room</th><th>Item</th><th>Result</th><th>Move-in</th><th>Move-out</th><th>Notes</th></tr></thead><tbody>${probs}</tbody></table>` : ""}
+      <table><thead><tr><th>Room</th><th>Item</th><th>What to do</th><th>${esc(L1)}</th><th>${esc(L2)}</th><th>Notes</th></tr></thead><tbody>${probs}</tbody></table>` : ""}
     <p class="sub">The checklist part compares ticks and notes only. Photos are not checked for damage. Who is responsible is not decided here.</p>`;
 }
 function wireResult(r) { $("#openx").onclick = () => post("/api/open", {file: r.excel}); }

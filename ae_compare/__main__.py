@@ -20,7 +20,7 @@ from . import compare as C
 from . import excel, matching, vision
 from .features import DeepMatcher, Shot, Sift, embed
 from .media import fetch_videos, sharpest_frames
-from .parse import different_property, export_photos, parse_report, side_of
+from .parse import different_property, export_photos, parse_report, report_label
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -30,25 +30,33 @@ def say(*a):
 
 
 def find_reports(flat):
-    """The folder holds one move-in and one move-out PDF, under any file names. The report itself says which is which;
-    the file name is used only when the report does not say."""
+    """The folder holds two inspection PDFs of one flat, of any kind (move-in, half-yearly, renewal, move-out...),
+    under any file names. They are compared in date order: the earlier one first."""
     folder = ROOT / "inputs" / flat
     if not folder.is_dir():
         have = ", ".join(sorted(p.name for p in (ROOT / "inputs").iterdir() if p.is_dir())) or "none yet"
         sys.exit(f"Stopped: there is no folder {folder}\nMake it and put the two PDFs inside. Folders I can see: {have}")
-    found = {"move-in": [], "move-out": []}
-    for f in sorted(p for p in folder.iterdir() if p.suffix.lower() == ".pdf" and not p.name.startswith(".")):
-        r = parse_report(f)
-        side = side_of(r.meta["inspection_type"]) or side_of(f.name)
-        if side is None:
-            sys.exit(f"Stopped: {f.name} does not say whether it is a move-in or a move-out report.")
-        say(f"     {side:8} = {f.name}  ({r.meta['conducted_raw']})")
-        found[side].append((f, r))
-    for side, got in found.items():
-        if len(got) != 1:
-            names = "".join(f"\n  {f.name}  ({r.meta['conducted_raw']})" for f, r in got)
-            sys.exit(f"Stopped: {folder} must hold exactly one {side} report, but has {len(got)}.{names}")
-    return found["move-in"][0][1], found["move-out"][0][1]
+    got = [(f, parse_report(f)) for f in sorted(p for p in folder.iterdir()
+                                                if p.suffix.lower() == ".pdf" and not p.name.startswith("."))]
+    if len(got) != 2:
+        names = "".join(f"\n  {f.name}  ({r.meta['conducted_raw']})" for f, r in got)
+        sys.exit(f"Stopped: {folder} must hold exactly two inspection reports, but has {len(got)}.{names}")
+    undated = [f.name for f, r in got if not r.meta["conducted"]]
+    if undated:
+        sys.exit(f"Stopped: {', '.join(undated)} has no inspection date (Conducted on), so the order is unknown.")
+    got.sort(key=lambda x: x[1].meta["conducted"])
+    for word, (f, r) in zip(("earlier", "later"), got):
+        say(f"     {word:8} = {f.name}  ({report_label(r.meta) or 'type not written'}, {r.meta['conducted_raw']})")
+    return got[0][1], got[1][1]
+
+
+def labels_for(a, b):
+    """Short names for the two reports, always different: 'Move-in' and 'Final move-out',
+    or 'Move-in (earlier)' and 'Move-in (later)' when both are the same kind. Dates are shown beside them."""
+    la, lb = report_label(a.meta) or "Earlier report", report_label(b.meta) or "Later report"
+    if la.lower() == lb.lower():
+        la, lb = f"{la} (earlier)", f"{lb} (later)"
+    return la, lb
 
 
 def forget_old_photos(report, folder):
@@ -111,9 +119,9 @@ def claude_rooms(client, rooms_in, rooms_out, kinds, shots, E, per_room):
     return votes, why
 
 
-def room_names(matches):
+def room_names(matches, labels):
     return {(m.move_in, m.move_out): (m.move_in if m.move_in == m.move_out else
-                                      f"{m.move_in or m.move_out} ({'move-in' if m.move_in else 'move-out'} name)")
+                                      f"{m.move_in or m.move_out} ({(labels[0] if m.move_in else labels[1]).lower()} name)")
             for m in matches}
 
 
@@ -130,7 +138,6 @@ def read_reference(path):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="ae_compare", description="Compare two inspection reports of one property.")
     ap.add_argument("flat", help="folder name inside inputs/, for example D2901")
-    ap.add_argument("--order", choices=["turnaround", "tenancy"], help="override the date order")
     ap.add_argument("--reference", help="CSV with the correct matches, only used to score the result")
     ap.add_argument("--no-claude", action="store_true")
     ap.add_argument("--max-usd", type=float, default=5.0, help="stop asking Claude after this much (default 5)")
@@ -148,7 +155,8 @@ def main(argv=None):
     a, b = find_reports(flat)
     if why := different_property(a.meta, b.meta):
         sys.exit(f"Stopped: {why}")
-    order, days = C.timeline(a, b, o.order)
+    order, days = C.timeline(a, b)                 # a is the earlier report, so always "tenancy"
+    L = labels_for(a, b)
 
     say("2/6 Photos and videos")
     sa, va = build_shots(a, "in", work)
@@ -192,17 +200,18 @@ def main(argv=None):
             limits.append(("Claude room check failed", f"{type(e).__name__}: {str(e)[:200]}"))
             votes = None
     scores = matching.score_rooms(rin, rout, shots, E, found, kinds, cfg, votes)
-    matches = matching.assign(rin, rout, scores, kinds, cfg)
-    names = room_names(matches)
+    matches = matching.assign(rin, rout, scores, kinds, cfg, [x.lower() for x in L])
+    names = room_names(matches, L)
 
     say("5/6 Comparing items")
     rows = []
     for m in matches:
         if m.move_in and m.move_out:
-            rows += C.compare_rooms(names[m.move_in, m.move_out], a.room(m.move_in), b.room(m.move_out), order, days, items)
+            rows += C.compare_rooms(names[m.move_in, m.move_out], a.room(m.move_in), b.room(m.move_out), order, days,
+                                    items, [x.lower() for x in L])
     ga, gb = ([r for r in rep.rooms if r.label.lower() == "miscellaneous"] for rep in (a, b))
     if ga and gb:
-        rows += C.compare_rooms("Whole flat", ga[0], gb[0], order, days, items)
+        rows += C.compare_rooms("Whole flat", ga[0], gb[0], order, days, items, [x.lower() for x in L])
     if client:
         for m in matches:
             if not (m.move_in and m.move_out) or m.status == matching.REVIEW:
@@ -221,8 +230,10 @@ def main(argv=None):
             except Exception as e:
                 limits.append((f"Claude check failed: {nm}", f"{type(e).__name__}: {str(e)[:200]}"))
         say(f"     Claude cost this run: ${client.spent:.2f}")
-    notes = C.note_findings(b, "Move-out", items) + C.note_findings(a, "Move-in", items)
-    C.use_notes(rows, notes)
+    notes = C.note_findings(b, L[1], items) + C.note_findings(a, L[0], items)
+    C.use_notes(rows, notes, L[1])
+    for r in rows:
+        r.action = C.action(r.item, r.move_out, r.note_last, items["count_items"]) if r.result == C.NEW else ""
     rows.sort(key=lambda x: C.ORDER.index(x.result))
 
     reference = {}
@@ -237,12 +248,12 @@ def main(argv=None):
         say(f"     Agrees with your CSV on {good} of {len(ref)} rooms")
 
     say("6/6 Writing Excel")
-    look = [[f"{len(x['photos'])} {'move-in' if x['side'] == 'in' else 'move-out'} photos under the wrong heading",
+    look = [[f"{len(x['photos'])} {(L[0] if x['side'] == 'in' else L[1]).lower()} photos under the wrong heading",
              f"Photos {excel.ranges(x['photos'])} are filed under {x['from']} but show {x['to']}. Used for {x['to']} here."]
             for x in moved if "look like a" in x["why"]]
     look += [[f"{names[m.move_in, m.move_out]}: {m.status.lower()}", m.why] for m in matches
              if m.status in (matching.REVIEW, matching.NONE)]
-    for side, word in (("out", "move-out"), ("in", "move-in")):
+    for side, word in (("out", L[1].lower()), ("in", L[0].lower())):
         by = {}
         for s in shots:
             if s.side == side and s.number and not s.room and s.filed.lower() != "miscellaneous":
@@ -261,17 +272,16 @@ def main(argv=None):
         out.rename(kept)
         say(f"     Your previous result was kept as {kept.relative_to(ROOT)}")
     d = [datetime.fromisoformat(r.meta["conducted"]).strftime("%d %b %Y") if r.meta["conducted"] else "?" for r in (a, b)]
-    turn = order == "turnaround"
+    between = (report_label(a.meta).lower().endswith("move-out") and report_label(b.meta).lower() == "move-in")
     excel.write(out, {
         "move_in": a, "move_out": b, "matches": matches, "names": names, "rows": rows, "notes": notes, "moved": moved,
         "findings": findings, "reference": reference, "dates": d, "videos": (va, vb), "attention": look,
         "lost_photos": [w for r in (a, b) for w in r.warnings if "could not save" in w],
-        "in_first": not turn,
-        "headline": f"{a.meta['site']}, {a.meta['unit']}: " + (f"move-out {d[1]} compared with move-in {d[0]}" if turn
-                                                               else f"move-in {d[0]} compared with move-out {d[1]}"),
-        "order_text": (f"The move-in is {days} days AFTER the move-out, so this is the next move-in. "
-                       "It shows what changed between tenants, not what a tenant damaged") if turn else
-                      f"The move-out is {days} days after the move-in, so this shows what changed during the stay",
+        "in_first": True, "labels": L,
+        "headline": f"{a.meta['site']}, {a.meta['unit'] or b.meta['unit']}: {L[0]} {d[0]} compared with {L[1]} {d[1]}",
+        "order_text": (f"The {L[1].lower()} is {days} days after the {L[0].lower()}, so this shows what changed between "
+                       "tenants, not what one tenant damaged") if between else
+                      f"The {L[1].lower()} is {days} days after the {L[0].lower()}, so this shows what changed in between",
         "meaning": {C.NEW: "Fine or absent in the first report, a problem in the second",
                     C.NOTED: "The inspector typed a problem in the notes but ticked the item as fine",
                     C.HALF: "Cannot tell if it is new. Check the photos",
@@ -286,12 +296,12 @@ def main(argv=None):
         "pairs": {(m.move_in, m.move_out): show_pairs(m, shots, E) for m in matches if m.move_in and m.move_out}})
     counts = {k: sum(1 for r in rows if r.result == k) for k in C.ORDER}
     (work / "result.json").write_text(json.dumps({
-        "excel": str(out.relative_to(ROOT)), "dates": {"in": d[0], "out": d[1]},
+        "excel": str(out.relative_to(ROOT)), "dates": {"in": d[0], "out": d[1]}, "labels": L,
         "pdfs": {"move_in": str(Path(a.path).resolve().relative_to(ROOT)),
                  "move_out": str(Path(b.path).resolve().relative_to(ROOT))},
         "site": a.meta["site"], "unit": a.meta["unit"] or b.meta["unit"],
         "items": {k: v for k, v in counts.items() if v},
-        "problems": [{"room": r.room, "item": r.item, "result": r.result, "move_in": r.move_in,
+        "problems": [{"room": r.room, "item": r.item, "result": r.result, "action": r.action, "move_in": r.move_in,
                       "move_out": r.move_out, "notes": r.notes} for r in rows if r.result in (C.NEW, C.NOTED, C.HALF, C.GONE)],
         "look_first": look,
         "order": order, "days": days, "moved": moved,

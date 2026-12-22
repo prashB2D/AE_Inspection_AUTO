@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import finder
-from .parse import different_property, parse_report, side_of
+from .parse import different_property, parse_report, report_label
 from .sources import PDF_LOCK, ROOT
 
 FOLDER = ROOT / "work" / "uploads"
@@ -54,8 +54,8 @@ def save(stream, size: int) -> dict:
         tmp.unlink(missing_ok=True)
     KNOWN[uid] = {"path": path, "meta": meta}
     when = datetime.fromisoformat(meta["conducted"])
-    return {"id": uid, "site": meta["site"], "title": meta["title"], "type": meta["inspection_type"],
-            "side": side_of(meta["inspection_type"]), "date": meta["conducted"], "date_text": when.strftime("%d %b %Y")}
+    return {"id": uid, "site": meta["site"], "title": meta["title"], "type": report_label(meta),
+            "date": meta["conducted"], "date_text": when.strftime("%d %b %Y")}
 
 
 def check(path: Path) -> dict:
@@ -75,19 +75,15 @@ def check(path: Path) -> dict:
 
 
 def pair(in_id, out_id):
-    """-> ({"move-in": path, "move-out": path}, flat, site), or BadUpload when they cannot be compared."""
+    """-> ({"move-in": path, "move-out": path}, flat, site), or BadUpload when they cannot be compared.
+    The two may be any kind of inspection; the comparison puts them in date order."""
     files, metas = {}, {}
     for side, uid in (("move-in", in_id), ("move-out", out_id)):
         if uid not in KNOWN or not KNOWN[uid]["path"].exists():
-            raise BadUpload(f"The {side} PDF is missing. Add it again.")
+            raise BadUpload(f"The {'first' if side == 'move-in' else 'second'} PDF is missing. Add it again.")
         files[side], metas[side] = KNOWN[uid]["path"], KNOWN[uid]["meta"]
     if in_id == out_id:
-        raise BadUpload("Both files are the same report. Add one move-in and one move-out.")
-    for side, m in metas.items():
-        says = side_of(m["inspection_type"])
-        if says and says != side:
-            raise BadUpload(f"The file added as {side} says it is a {says} report ({m['inspection_type']}, "
-                            f"{m['conducted'][:10]}). Add one move-in and one move-out.")
+        raise BadUpload("Both files are the same report. Add two different inspections of the flat.")
     a, b = metas["move-in"], metas["move-out"]
     if why := different_property(a, b):
         raise BadUpload(f"Cannot compare: {why}")

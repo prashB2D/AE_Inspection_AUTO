@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -95,6 +96,159 @@ def _pct(v):
     return "-" if v is None else f"{v:.0%}"
 
 
+# Colour per action: (strong for the section band, light for the rows)
+ACTION_COLOR = {"Replace": ("B03A2E", "FBE3E0"), "Repair / fix": ("C8581A", "FDEBDD"), "Not working": ("A77A00", "FDF3D3"),
+                "Service": ("1F6FA8", "E2EFF9"), "Missing / not handed over": ("6C3A8C", "EFE5F5"),
+                "Painting": ("13795B", "DFF2EA"), "Cleaning": ("4F6272", "EAEEF1"), "Payment due": ("1F3A4D", "E3E9EE"),
+                "Check by hand": ("6E7B85", "EEF0F2")}
+ACTION_MEANS = {"Replace": "The part has to be replaced", "Repair / fix": "Broken, damaged or loose: needs repair",
+                "Not working": "Was working, now does not work", "Service": "Needs servicing (chimney, exhaust fan...)",
+                "Missing / not handed over": "Keys, cards or items not there any more",
+                "Painting": "Walls, grills or doors need painting or polish", "Cleaning": "Cleaning or debris removal needed",
+                "Payment due": "Dues or charges not paid", "Check by hand": "A problem the tool could not put in a group"}
+OTHER = {C.NOTED: ("Typed as a problem, ticked as fine", "9A6700", "FFF4CE",
+                   "The inspector wrote a problem in the notes but ticked the item as fine. Check which is right."),
+         C.HALF: ("Problem in one report, blank in the other", "A04A00", "FDEBDD",
+                  "A problem is recorded in one report; the other report left the line blank, so it may or may not be new."),
+         C.GONE: ("There before, marked absent later", "6C3A8C", "EFE5F5",
+                  "Recorded in the earlier report, marked not present in the later one. It may be missing; check the photos.")}
+GOOD_FILL, BAD_FILL = PatternFill("solid", fgColor="E3F4EA"), PatternFill("solid", fgColor="FDE3E0")
+THIN = Side(style="thin", color="C9D3DB")
+BOX = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
+
+
+def _lines_needed(text, width):
+    return sum(-(-max(len(p), 1) // max(1, int(width * 0.95))) for p in str(text or "").split("\n"))
+
+
+def _page(ws, widths, title, sub, explain):
+    ws.sheet_view.showGridLines = False
+    ws.sheet_view.zoomScale = 110
+    for c, w in enumerate(widths, 1):
+        ws.column_dimensions[get_column_letter(c)].width = w
+    end = get_column_letter(len(widths))
+    for r, (text, size, bold, color) in enumerate(((title, 20, True, "12283A"), (sub, 13, False, "12283A"),
+                                                   (explain, 11, False, "5A6B7A")), 1):
+        ws.merge_cells(f"A{r}:{end}{r}")
+        x = ws.cell(r, 1, text)
+        x.font, x.alignment = Font(name=FONT, size=size, bold=bold, color=color), Alignment(wrap_text=True, vertical="center")
+        ws.row_dimensions[r].height = {1: 32, 2: 22}.get(r, 15 * _lines_needed(text, sum(widths)) + 6)
+    ws.page_setup.orientation, ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = "landscape", 1, 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    return end
+
+
+def _band(ws, r, end, text, strong):
+    ws.merge_cells(f"A{r}:{end}{r}")
+    x = ws.cell(r, 1, text)
+    x.font, x.fill = Font(name=FONT, size=14, bold=True, color="FFFFFF"), PatternFill("solid", fgColor=strong)
+    x.alignment = Alignment(vertical="center", indent=1)
+    ws.row_dimensions[r].height = 26
+
+
+def _heads(ws, r, heads):
+    for c, h in enumerate(heads, 1):
+        x = ws.cell(r, c, h)
+        x.font, x.fill, x.border = Font(name=FONT, size=11, bold=True, color="12283A"), PatternFill("solid", fgColor="F1F4F7"), BOX
+        x.alignment = Alignment(wrap_text=True, vertical="center")
+    ws.row_dimensions[r].height = 34
+
+
+def _line(ws, r, values, widths, fills):
+    for c, (v, f) in enumerate(zip(values, fills), 1):
+        if isinstance(v, str) and v[:1] in tuple("=+-@"):
+            v = " " + v                                  # report text must never run as a formula
+        x = ws.cell(r, c, v)
+        x.font, x.border = Font(name=FONT, size=12, bold=c in (2, 4)), BOX
+        x.alignment = Alignment(wrap_text=True, vertical="center")
+        if f:
+            x.fill = f
+    ws.row_dimensions[r].height = max(24, 16.5 * max(_lines_needed(v, w) for v, w in zip(values, widths)) + 8)
+
+
+def _room(x, later):
+    """'Bathroom 1 (Bathroom 3 in final move-out)' when the two reports number the room differently."""
+    same = lambda n: re.sub(r"\s+1$", "", n.strip().lower())      # "Hall" and "Hall 1" are the same room
+    if x.room == "Whole flat" or same(x.move_in_room) == same(x.move_out_room):
+        return x.room if x.room == "Whole flat" else x.move_in_room
+    return f"{x.move_in_room}\n({x.move_out_room} in {later.lower()})"
+
+
+def new_problems_sheet(wb, run):
+    """The page the team reads first: only the new problems, grouped by what has to be done."""
+    L1, L2 = run["labels"]
+    d1, d2 = run["dates"]
+    rows = [x for x in run["rows"] if x.result == C.NEW]
+    ws = wb.create_sheet("New problems", 0)
+    w = [28, 34, 28, 30, 46]
+    a = run["move_in"]
+    end = _page(ws, w, f"New problems · {a.meta['site']} {a.meta['unit'] or run['move_out'].meta['unit']}",
+                f"{L1} ({d1})   →   {L2} ({d2})",
+                f"Every line below had no problem in the {L1.lower()} report and has a problem in the {L2.lower()} report. "
+                f"{len(rows)} new problem{'s' if len(rows) != 1 else ''} in all, grouped by what has to be done.")
+    r = 5
+    groups = {k: [x for x in rows if x.action == k] for k in C.ACTIONS}
+    groups = {k: v for k, v in groups.items() if v}
+    _heads(ws, r, ["What has to be done", "Problems", "What it means"])
+    for k, v in groups.items():
+        r += 1
+        strong, light = ACTION_COLOR[k]
+        _line(ws, r, [k, len(v), ACTION_MEANS[k]], w, [PatternFill("solid", fgColor=light)] * 3)
+        ws.cell(r, 1).font = Font(name=FONT, size=12, bold=True, color=strong)
+        ws.cell(r, 2).alignment = Alignment(horizontal="center", vertical="center")
+    if not rows:
+        r += 2
+        ws.cell(r, 1, f"No new problems: nothing that was fine in the {L1.lower()} report is a problem in the "
+                      f"{L2.lower()} report.").font = Font(name=FONT, size=13, bold=True, color="1E7A46")
+    for k, v in groups.items():
+        strong, light = ACTION_COLOR[k]
+        r += 2
+        _band(ws, r, end, f"{k.upper()}  ·  {len(v)}", strong)
+        r += 1
+        _heads(ws, r, ["Room", "Item", f"{L1} ({d1})\nNo problem then", f"{L2} ({d2})\nProblem now",
+                       f"What the {L2.lower()} inspector wrote"])
+        for x in sorted(v, key=lambda x: (x.room == "Whole flat", x.room)):
+            r += 1
+            _line(ws, r, [_room(x, L2), x.item, x.move_in, x.move_out, x.note_last or "-"], w,
+                  [PatternFill("solid", fgColor=light), None, GOOD_FILL, BAD_FILL, None])
+    ws.freeze_panes = "A5"
+    ws.print_title_rows = "1:3"
+    wb.active = 0
+
+
+def also_check_sheet(wb, run):
+    """Not certain enough to be called new problems, but worth a look."""
+    L1, L2 = run["labels"]
+    d1, d2 = run["dates"]
+    rows = [x for x in run["rows"] if x.result in OTHER]
+    ws = wb.create_sheet("Also check", 1)
+    w = [28, 34, 26, 26, 50]
+    end = _page(ws, w, "Also check", f"{L1} ({d1})   →   {L2} ({d2})",
+                "These may be problems too, but the two reports do not say it clearly. Look at the photos before acting.")
+    r = 3
+    if not rows:
+        r += 2
+        ws.cell(r, 1, "Nothing else to check.").font = Font(name=FONT, size=13, bold=True, color="1E7A46")
+    for res, (title, strong, light, means) in OTHER.items():
+        v = [x for x in rows if x.result == res]
+        if not v:
+            continue
+        r += 2
+        _band(ws, r, end, f"{title.upper()}  ·  {len(v)}", strong)
+        r += 1
+        ws.merge_cells(f"A{r}:{end}{r}")
+        ws.cell(r, 1, means).font = Font(name=FONT, size=11, italic=True, color="5A6B7A")
+        ws.row_dimensions[r].height = 20
+        r += 1
+        _heads(ws, r, ["Room", "Item", f"{L1} ({d1})", f"{L2} ({d2})", "Inspector notes"])
+        for x in sorted(v, key=lambda x: (x.room == "Whole flat", x.room)):
+            r += 1
+            _line(ws, r, [_room(x, L2), x.item, x.move_in, x.move_out, x.notes or "-"], w,
+                  [PatternFill("solid", fgColor=light), None, None, None, None])
+    ws.freeze_panes = "A4"
+    ws.print_title_rows = "1:2"
+
+
 def write(out, run):
     wb = Workbook()
     wb.remove(wb.active)
@@ -115,9 +269,10 @@ def write(out, run):
             r += 1
         r += 1
     a, b = run["move_in"], run["move_out"]
-    # the earlier report always comes first; pass values as (move-out, move-in)
+    L1, L2 = run["labels"]
+    # the earlier report always comes first; pass values as (later, earlier)
     turn = (lambda o, i: [i, o]) if run["in_first"] else (lambda o, i: [o, i])
-    first, second = turn("Move-out", "Move-in")
+    first, second = turn(L2, L1)
     block("Reports", [["", first, second, ""],
                       ["Inspection date", *turn(b.meta["conducted_raw"], a.meta["conducted_raw"]), run["order_text"]],
                       ["Score in the report", *turn(b.meta["score"], a.meta["score"]), ""],
@@ -147,7 +302,7 @@ def write(out, run):
     # 2 ------------------------------------------------------------------ Rooms
     w = [24, 14, 14, 18, 9, 10, 10, 38, 16, 24, 14, 26]
     ws = _sheet(wb, "Rooms", "Which room is which. Room numbers were not used as evidence. Photos are in the next sheet.",
-                ["Physical room", *turn("Move-out label", "Move-in label"), "Result", "Score", "Evidence seen",
+                ["Physical room", *turn(f"{L2} label", f"{L1} label"), "Result", "Score", "Evidence seen",
                  "Lead over next", "Why", "Matching photo pairs", "Your CSV says", "Your check", "Comment"], w)
     for k, m in enumerate(matches, 5):
         s = m.score
@@ -166,7 +321,7 @@ def write(out, run):
     ws = _sheet(wb, "Room photos", f"{first} on the left, {second.lower()} on the right. Same place?", None, [38, 38, 38, 38])
     r = 4
     for m in paired:
-        ws.cell(r, 1, f"{names[m.move_in, m.move_out]}:  " + "  =  ".join(turn(f"move-out {m.move_out}", f"move-in {m.move_in}")) + f"   ({m.status})"
+        ws.cell(r, 1, f"{names[m.move_in, m.move_out]}:  " + "  =  ".join(turn(f"{L2.lower()} {m.move_out}", f"{L1.lower()} {m.move_in}")) + f"   ({m.status})"
                 ).font = Font(name=FONT, size=12, bold=True)
         r += 1
         pairs = run["pairs"][m.move_in, m.move_out]
@@ -176,7 +331,7 @@ def write(out, run):
         for k in range(0, len(pairs), 2):
             tall = 0
             for c, (so, si, text) in enumerate(pairs[k:k + 2]):
-                for off, (s, side) in enumerate(turn((so, "Move-out"), (si, "Move-in")), 1):
+                for off, (s, side) in enumerate(turn((so, L2), (si, L1)), 1):
                     x = ws.cell(r, c * 2 + off, f"{side} {s.name}" + (f"\n{text}" if off == 1 else "\n"))
                     x.font, x.alignment = Font(name=FONT, size=9), Alignment(wrap_text=True, vertical="top")
                     tall = max(tall, _picture(ws, f"{get_column_letter(c * 2 + off)}{r + 1}", s.path))
@@ -187,11 +342,11 @@ def write(out, run):
     # 4 ------------------------------------------------------------------ Items
     w = [24, 34, 22, 22, 26, 46, 34, 24, 14, 26]
     ws = _sheet(wb, "Items", "Problems first. Use the filter arrows to see one room or one result.",
-                ["Physical room", "Item", *turn(f"Move-out ({run['dates'][1]})", f"Move-in ({run['dates'][0]})"), "Result",
+                ["Physical room", "Item", *turn(f"{L2} ({run['dates'][1]})", f"{L1} ({run['dates'][0]})"), "Result",
                  "Why", "Inspector notes", "Photos and PDF pages", "Your check", "Comment"], w)
     for k, x in enumerate(rows, 5):
-        ph = [f"{t} photo {ranges(p)}" for t, p in turn(("out", x.photos_out), ("in", x.photos_in)) if p]
-        ph += [f"{t} video" for t, v in turn(("out", x.videos_out), ("in", x.videos_in)) if v]
+        ph = [f"{t} photo {ranges(p)}" for t, p in turn((L2, x.photos_out), (L1, x.photos_in)) if p]
+        ph += [f"{t} video" for t, v in turn((L2, x.videos_out), (L1, x.videos_in)) if v]
         _row(ws, k, [x.room, x.item, *turn(x.move_out, x.move_in), x.result, x.why, x.notes,
                      "\n".join(ph + [x.pages]), None, None], w, 5, (9, 10))
     ws.auto_filter.ref = f"A4:J{last_item}"
@@ -221,6 +376,8 @@ def write(out, run):
     ws = _sheet(wb, "Moved photos", "Photos filed under the wrong heading, and the room they were used for.",
                 ["Report", "Photos", "Filed under", "Used for", "Why"], w)
     for k, x in enumerate(run["moved"], 5):
-        _row(ws, k, ["Move-in" if x["side"] == "in" else "Move-out", ranges(x["photos"]), x["from"], x["to"], x["why"]], w)
+        _row(ws, k, [L1 if x["side"] == "in" else L2, ranges(x["photos"]), x["from"], x["to"], x["why"]], w)
 
+    new_problems_sheet(wb, run)
+    also_check_sheet(wb, run)
     wb.save(out)

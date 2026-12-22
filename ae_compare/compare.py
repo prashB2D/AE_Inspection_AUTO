@@ -37,6 +37,8 @@ class Row:
     pages: str = ""
     videos_out: list[str] = field(default_factory=list)
     videos_in: list[str] = field(default_factory=list)
+    note_last: str = ""           # what the inspector typed in the later report
+    action: str = ""              # for a new problem: Replace, Repair / fix, ... (see action())
 
 
 def timeline(move_in: Report, move_out: Report, forced=None):
@@ -145,10 +147,10 @@ def note_text(item: Item, cfg):
     return "" if t.lower() in ("", "nothing", "storage") else t
 
 
-def compare_rooms(name, a, b, kind, days, cfg) -> list[Row]:
-    """a = move-in room, b = move-out room."""
+def compare_rooms(name, a, b, kind, days, cfg, labels=("move-in", "move-out")) -> list[Row]:
+    """a = room in the first report, b = the same room in the second. labels name the two reports."""
     rows, ia, ib = [], _by_key(a.items, cfg), _by_key(b.items, cfg)
-    names = ("move-out", "move-in") if kind == "turnaround" else ("move-in", "move-out")
+    names = (labels[1], labels[0]) if kind == "turnaround" else tuple(labels)
     for key in list(dict.fromkeys([*ib, *ia])):
         label = key[0]
         if label in cfg["skip"] or label.lower() in cfg["text_items"]:
@@ -158,21 +160,22 @@ def compare_rooms(name, a, b, kind, days, cfg) -> list[Row]:
         if not ax and not ay:
             result, why = BLANK, "Left blank in both reports"
         elif x is None or y is None:
-            result, why = BLANK, f"This line is only in the {'move-in' if x else 'move-out'} report"
+            result, why = BLANK, f"This line is only in the {labels[0] if x else labels[1]} report"
         else:
             first, last = (ay, ax) if kind == "turnaround" else (ax, ay)
             cols = (y.colour, x.colour) if kind == "turnaround" else (x.colour, y.colour)
             result, why = classify(label, first, last, cfg, days, names, cols)
         if result == BLANK:
-            for side, it in (("move-out", y), ("move-in", x)):
+            for side, it in ((labels[1], y), (labels[0], x)):
                 if it and it.answer and read_answer(label, it.answer, cfg, it.colour)[1] == "bad":  # never bury a problem
                     result, why = HALF, f"Problem at {side}; the other report does not say"
-        notes = "; ".join(f"{s}: {note_text(i, cfg)}" for s, i in (("Move-out", y), ("Move-in", x))
+        notes = "; ".join(f"{s}: {note_text(i, cfg)}" for s, i in ((labels[1], y), (labels[0], x))
                           if i and note_text(i, cfg))
+        later = x if kind == "turnaround" else y
         rows.append(Row(name, a.label, b.label, label, ay or "(blank)", ax or "(blank)", result, why, notes,
                         y.photos if y else [], x.photos if x else [],
                         f"out p{y.page if y else '-'} / in p{x.page if x else '-'}",
-                        y.videos if y else [], x.videos if x else []))
+                        y.videos if y else [], x.videos if x else [], note_text(later, cfg) if later else ""))
     return rows
 
 
@@ -202,10 +205,41 @@ def note_findings(report: Report, side: str, cfg) -> list[dict]:
     return out
 
 
-def use_notes(rows: list[Row], notes: list[dict]):
-    """A problem the inspector typed must not be listed as "No change" because the tick says fine."""
+def use_notes(rows: list[Row], notes: list[dict], second="Move-out"):
+    """A problem the inspector typed must not be listed as "No change" because the tick says fine.
+    second = the side name the notes of the second report carry."""
     for n in notes:
         for x in rows:
-            if x.item in n["about"] and n["room"] == (x.move_out_room if n["side"] == "Move-out" else x.move_in_room):
+            if x.item in n["about"] and n["room"] == (x.move_out_room if n["side"] == second else x.move_in_room):
                 if x.result not in (NEW, PENDING):
                     x.result, x.why = NOTED, f"Typed at {n['side'].lower()} (page {n['page']}): {n['note']}"
+
+
+# What has to be done about a new problem. First rule that fits wins; order matters.
+ACTIONS = ["Replace", "Repair / fix", "Not working", "Service", "Missing / not handed over",
+           "Painting", "Cleaning", "Payment due", "Check by hand"]
+
+
+def action(label: str, answer: str, note: str = "", count_items: str = "quantity") -> str:
+    """'Need Replacement' -> Replace, 'Wall Painting: Required' -> Painting, and so on. Fixed word rules."""
+    lab, t = label.lower(), f"{answer} {note}".lower()
+    if re.search(r"paint|polish", lab):
+        return "Painting"
+    if re.search(r"clean|debris", lab):
+        return "Cleaning"
+    if re.search(r"\bfees?\b|charges|payment|\bdues?\b|\brent\b", lab) or re.search(r"unpaid|\bdue\b", t):
+        return "Payment due"
+    if re.search(r"replac", t):
+        return "Replace"
+    if re.search(r"not\s*working|not\s*on(ing)?\b|not turning on|\bdead\b", t):
+        return "Not working"
+    if re.search(r"servic", t):
+        return "Service"
+    if (re.search(r"missing|not available|not handed|\blost\b", t) or "missing" in lab
+            or re.search(count_items, lab)):
+        return "Missing / not handed over"
+    if re.search(r"repair|\bfix|broken|damage|crack|loose|shak|worn|leak|noise|\btie|stain|torn|scratch|chip", t):
+        return "Repair / fix"
+    if re.search(r"seepage|leak|grouting", lab):         # "Is there any seepage?" Yes
+        return "Repair / fix"
+    return "Check by hand"

@@ -78,7 +78,6 @@ def test_pairs_that_cannot_be_compared():
     add("flat", unit="D901")
     add("site", site="Other")
     assert "same report" in refused("a", "a")
-    assert "says it is a move-in" in refused("a", "a2")
     assert "different flats" in refused("a", "flat")
     assert "different sites" in refused("a", "site")
     assert "missing" in refused("a", "gone")
@@ -89,3 +88,12 @@ def test_flat_without_a_recognised_unit_gets_a_plain_folder_name():
     add("a", unit="", title="G06 / move in")
     add("b", unit="", title="G06")
     assert uploads.pair("a", "b")[1] == "G06"
+
+
+def test_any_two_kinds_can_be_compared():
+    add("a", inspection_type="Move-in Inspection")
+    add("a2", inspection_type="Move-in Inspection")
+    add("h", inspection_type="Half-yearly Inspection")
+    add("o", inspection_type="Final Move-out Inspection")
+    for x, y in (("a", "a2"), ("h", "o"), ("o", "a"), ("a", "h")):
+        assert uploads.pair(x, y)[1] == "D1004"

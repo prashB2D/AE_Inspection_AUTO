@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,7 @@ from dotenv import load_dotenv
 
 from . import finder, sources, uploads
 from .mitti import SESSION, MittiError, NotLoggedIn
-from .parse import side_of
+from .parse import report_label
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = Path(__file__).with_name("static") / "index.html"
@@ -154,7 +155,7 @@ def do_compare(say, get_files, flat, site):
         stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
         for p in folder.glob("*.pdf"):          # the tool needs exactly these two PDFs in the folder
             h = sha(p)
-            if h in want and side_of(p.name) in (None, want[h][0]):     # its name must not say the other side
+            if h in want:
                 want.pop(h)
             else:
                 dest = folder / "replaced" / stamp
@@ -162,8 +163,12 @@ def do_compare(say, get_files, flat, site):
                 shutil.move(str(p), dest / p.name)
                 say(f"Moved an older PDF aside: inputs/{name}/replaced/{stamp}/{p.name}")
         for side, p in want.values():
-            day = (sources.read_meta(p)["conducted"] or "")[:10] or "undated"
-            shutil.copy2(p, folder / f"{side.replace('-', '_')}_{day}.pdf")
+            m = sources.read_meta(p)
+            kind = re.sub(r"[^a-z0-9]+", "_", report_label(m).lower()).strip("_") or "report"
+            dest = folder / f"{(m['conducted'] or '')[:10] or 'undated'}_{kind}.pdf"
+            if dest.exists():
+                dest = dest.with_stem(f"{dest.stem}_{side.replace('-', '_')}")
+            shutil.copy2(p, dest)
         say(f"Reports are in inputs/{name}/")
         cmd = [sys.executable, "-u", "-m", "ae_compare", name]
         if shutil.which("caffeinate"):           # keep the Mac awake for long runs
